@@ -1,14 +1,18 @@
 """Image validation, preprocessing and prediction for EyeScan AI.
 
-Preprocessing is copied from the team notebook (section 6, `preprocess_image`):
+Preprocessing reproduces how the TRAINING images were made. The team's
+`processed_images` folder (what the notebook trained on) was verified to be the
+original photo resized with Pillow's bicubic filter: on a test image the result
+matched the processed file exactly (difference 0.00). So uploads are handled the
+same way:
 
-    tf.io.decode_image(bytes, channels=3, expand_animations=False)
-    tf.image.resize(image, [224, 224])      # default bilinear, same as training
-    tf.cast(image, tf.float32)              # values stay in 0-255, NO division by 255
-    tf.expand_dims(image, axis=0)           # (1, 224, 224, 3)
+    RGB image  ->  resize((224, 224), BICUBIC)  ->  float32, values 0-255
+    ->  add batch dimension  ->  (1, 224, 224, 3)
 
-EfficientNetB0 does its own input preprocessing inside the model, so the image
-must not be rescaled or normalised here.
+The notebook's own `preprocess_image` helper resizes with TensorFlow's bilinear
+filter instead, which differs by about 1 grey level (out of 255) on a large
+image. EfficientNetB0 does its own input preprocessing inside the model, so the
+image must NOT be divided by 255 or normalised here.
 
 Research prototype only - not a clinically validated diagnostic tool.
 """
@@ -86,24 +90,22 @@ def validate_image_bytes(data: bytes) -> Tuple[int, int, str]:
 # --------------------------------------------------------------------------- #
 # Preprocessing (identical to the notebook)
 # --------------------------------------------------------------------------- #
-def preprocess_image(image_bytes: bytes) -> tf.Tensor:
-    """Raw PNG/JPEG bytes -> float32 tensor (1, 224, 224, 3), values kept in 0-255."""
+def preprocess_image(image_bytes: bytes) -> np.ndarray:
+    """Raw PNG/JPEG bytes -> float32 array (1, 224, 224, 3), values kept in 0-255."""
     try:
-        image = tf.io.decode_image(image_bytes, channels=3, expand_animations=False)
-    except tf.errors.InvalidArgumentError as exc:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            # 16-bit / float images would silently give wrong predictions.
+            if img.mode in ("I", "I;16", "I;16L", "I;16B", "F"):
+                raise InvalidImageError(
+                    "Unsupported pixel depth: expected an 8-bit-per-channel image.", 422)
+            rgb = img.convert("RGB")
+            resized = rgb.resize((IMG_SIZE, IMG_SIZE), Image.Resampling.BICUBIC)
+            array = np.asarray(resized, dtype=np.float32)    # NO division by 255
+    except InvalidImageError:
+        raise
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise InvalidImageError("The image could not be decoded.", 422) from exc
-
-    image = tf.image.resize(image, [IMG_SIZE, IMG_SIZE])   # same resize as training
-    image = tf.cast(image, tf.float32)                      # NO division by 255
-    batch = tf.expand_dims(image, axis=0)
-
-    # Safety net, not a transformation: 8-bit images land in 0-255. Something
-    # else (e.g. a 16-bit PNG) would silently give wrong predictions.
-    low, high = float(tf.reduce_min(batch)), float(tf.reduce_max(batch))
-    if low < 0.0 or high > 255.0 + 1e-3:
-        raise InvalidImageError(
-            "Unsupported pixel depth: expected an 8-bit-per-channel image.", 422)
-    return batch
+    return array[np.newaxis, ...]
 
 
 # --------------------------------------------------------------------------- #
@@ -112,10 +114,10 @@ def preprocess_image(image_bytes: bytes) -> tf.Tensor:
 # Contract for the future Explainable-AI module:
 #     fn(model, batch, class_id) -> Optional[str]
 #   model     the loaded Keras model (nested EfficientNetB0 layer: "efficientnetb0")
-#   batch     the preprocessed (1, 224, 224, 3) float32 tensor, values 0-255
+#   batch     the preprocessed (1, 224, 224, 3) float32 numpy array, values 0-255
 #   class_id  predicted class (0-4)
 #   returns   a base64-encoded PNG string (no "data:" prefix), or None
-GradCamFn = Callable[[tf.keras.Model, tf.Tensor, int], Optional[str]]
+GradCamFn = Callable[[tf.keras.Model, np.ndarray, int], Optional[str]]
 _gradcam_fn: Optional[GradCamFn] = None
 
 
@@ -125,7 +127,7 @@ def register_gradcam(fn: Optional[GradCamFn]) -> None:
     _gradcam_fn = fn
 
 
-def generate_gradcam(model: tf.keras.Model, batch: tf.Tensor, class_id: int) -> Optional[str]:
+def generate_gradcam(model: tf.keras.Model, batch: np.ndarray, class_id: int) -> Optional[str]:
     """Return the Grad-CAM image, or None if no module is registered or it fails.
 
     A Grad-CAM failure never blocks the prediction itself.

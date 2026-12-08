@@ -148,18 +148,27 @@ All errors use `{"detail": {"error": "<code>", "message": "<text>"}}`.
 | 500 | `prediction_failed` / `internal_error` | Model output unusable / unexpected failure |
 | 503 | `model_not_loaded` | Model missing or incompatible (see `/health`) |
 
-## Preprocessing (verified against the notebook)
+## Preprocessing (verified against the training images)
 
-Taken from `preprocess_image` in section 6 of `EyeScan_AI_Team_Integration_Clean.ipynb`:
+The model was trained on the team's `processed_images` (224 × 224 PNGs). Comparing one
+of them with its original photo showed it is a plain **Pillow bicubic resize**: the
+result matched the processed file exactly (difference 0.00 on the 0–255 scale). The
+backend therefore does the same to every upload:
 
-1. `tf.io.decode_image(bytes, channels=3, expand_animations=False)` → RGB
-2. `tf.image.resize(image, [224, 224])` (default bilinear, same as training)
-3. `tf.cast(image, tf.float32)` – values stay **0–255**, no division by 255
-4. `tf.expand_dims(image, 0)` → shape `(1, 224, 224, 3)`
+1. Open the image and convert it to **RGB**
+2. `resize((224, 224), BICUBIC)` with Pillow
+3. Convert to `float32` – values stay **0–255**, no division by 255
+4. Add a batch dimension → shape `(1, 224, 224, 3)`
 
 No cropping, contrast enhancement or other fundus-specific processing is applied,
-because the notebook applies none. The training data was PNG; JPEG uploads are
-accepted but their compression artefacts were not part of training.
+because the processed training images have none (the black borders are kept and the
+image is squashed to a square). 16-bit images are rejected. The training data was
+PNG; JPEG uploads are accepted but their compression artefacts were not part of
+training.
+
+Note: the notebook's own `preprocess_image` helper resizes with TensorFlow's bilinear
+filter, which differs from the training images by about 1 grey level (out of 255) on a
+large photo. This backend follows the training images instead.
 
 ## Verifying the model end to end
 
