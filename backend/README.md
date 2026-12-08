@@ -1,0 +1,200 @@
+# EyeScan AI – Backend
+
+FastAPI service that serves the trained `EyeScan_AI_Experiment3.keras` model
+(EfficientNetB0, 5-class diabetic retinopathy grading).
+
+> **Hackathon research prototype. Not a clinically validated diagnostic tool.**
+> Results must not be used for medical decisions.
+
+## Structure
+
+```
+backend/
+  main.py           FastAPI app, /health and /predict
+  auth.py           register / login / logout for the frontend
+  model_loader.py   loads the model once at start-up, checks its shapes
+  prediction.py     image validation, preprocessing, prediction, Grad-CAM hook
+  requirements.txt
+  README.md
+  models/
+    EyeScan_AI_Experiment3.keras   <- put the trained model here
+```
+
+## Setup
+
+1. Copy the trained model to `backend/models/EyeScan_AI_Experiment3.keras`
+   (or point `EYESCAN_MODEL_PATH` at it).
+2. Create a virtual environment and install the dependencies. Use a Python
+   version supported by TensorFlow 2.21. `requirements.txt` pins
+   TensorFlow 2.21.0 (printed by the notebook) and Keras 3.13.2 (recorded in the
+   model file's metadata), which are the versions the model was saved with.
+
+   ```bash
+   cd backend
+   python -m venv .venv
+   source .venv/bin/activate        # Windows: .venv\Scripts\activate
+   pip install -r requirements.txt
+   ```
+3. Start the server **from inside `backend/`**:
+
+   ```bash
+   uvicorn main:app --host 0.0.0.0 --port 8000
+   ```
+
+   Interactive docs: http://localhost:8000/docs
+
+### Environment variables (all optional)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `EYESCAN_MODEL_PATH` | `backend/models/EyeScan_AI_Experiment3.keras` | Model location |
+| `EYESCAN_CORS_ORIGINS` | `http://localhost:5500,http://127.0.0.1:5500` | Comma-separated allowed browser origins (exact origins; `*` does not work with login cookies) |
+| `EYESCAN_DB_PATH` | `backend/users.db` | SQLite file for user accounts |
+
+## API
+
+### `GET /health`
+
+```bash
+curl http://localhost:8000/health
+```
+
+```json
+{
+  "status": "ok",
+  "model_loaded": true,
+  "model_path": ".../backend/models/EyeScan_AI_Experiment3.keras",
+  "model_input_shape": [null, 224, 224, 3],
+  "model_output_shape": [null, 5],
+  "error": null
+}
+```
+
+If the model failed to load, the server still starts, `status` is `"degraded"`,
+`model_loaded` is `false`, `error` explains why, and `/predict` returns `503`.
+
+### `POST /predict`
+
+Multipart form upload, field name `file` (PNG or JPEG, max 10 MB).
+
+```bash
+curl -X POST http://localhost:8000/predict -F "file=@fundus.png"
+```
+
+```json
+{
+  "predicted_class": 0,
+  "confidence": 0.97,
+  "probabilities": [0.97, 0.02, 0.003, 0.00001, 0.0002],
+  "gradcam_url": null,
+  "gradcam_heatmap_url": null,
+  "class_id": 0,
+  "class_name": "No DR",
+  "probabilities_by_class": {
+    "No DR": 0.97,
+    "Mild": 0.02,
+    "Moderate": 0.003,
+    "Severe": 0.00001,
+    "Proliferative DR": 0.0002
+  },
+  "gradcam_image": null,
+  "disclaimer": "Hackathon research prototype. ..."
+}
+```
+
+(Numbers above are illustrative of the format only.)
+
+`predicted_class`, `confidence`, `probabilities` (a list of 5 in class order),
+`gradcam_url` and `gradcam_heatmap_url` are what the EyeScan frontend reads.
+`class_name`, `probabilities_by_class` and `gradcam_image` are readable extras.
+When Grad-CAM is integrated, `gradcam_url` becomes `data:image/png;base64,<gradcam_image>`.
+
+### Account routes (used by the frontend)
+
+| Method | Route | Body / result |
+|---|---|---|
+| POST | `/auth/register` | JSON `name`, `email`, `password` (min 8 chars) → 201; 409 if the email exists |
+| POST | `/auth/login` | JSON `email`, `password` → sets an HttpOnly session cookie; 401 if wrong |
+| GET | `/auth/me` | `{name, email}`; 401 if not signed in |
+| POST | `/auth/logout` | 204 |
+
+Accounts are stored in `users.db` (SQLite, salted PBKDF2 hashes). Sessions are kept
+in memory, so a server restart signs everyone out. This is demo-grade login: no rate
+limiting, no password reset, and the cookie is not HTTPS-only. `/predict` itself does
+not require login, so the `/docs` test page still works. Do not put real patient
+images through this prototype.
+
+## Connecting the frontend
+
+1. Start this backend: `python -m uvicorn main:app --port 8000`
+2. In the frontend's `config.js` set `export const DEMO_MODE = false;` (and keep
+   `API_BASE = 'http://localhost:8000'`).
+3. Serve the frontend from its folder: `python -m http.server 5500`
+4. Open **http://localhost:5500** (use `localhost`, not `127.0.0.1`, so the login
+   cookie works). Register, sign in, upload a fundus image.
+
+Class mapping: `0` No DR, `1` Mild, `2` Moderate, `3` Severe, `4` Proliferative DR.
+
+### Errors
+
+All errors use `{"detail": {"error": "<code>", "message": "<text>"}}`.
+
+| Status | `error` | Cause |
+|---|---|---|
+| 400 | `invalid_image` | Empty file |
+| 413 | `invalid_image` | File over 10 MB or over 50 megapixels |
+| 415 | `invalid_image` | Not PNG/JPEG |
+| 422 | `invalid_image` | Corrupt/undecodable, smaller than 32 px, not 8-bit; or `file` field missing |
+| 500 | `prediction_failed` / `internal_error` | Model output unusable / unexpected failure |
+| 503 | `model_not_loaded` | Model missing or incompatible (see `/health`) |
+
+## Preprocessing (verified against the notebook)
+
+Taken from `preprocess_image` in section 6 of `EyeScan_AI_Team_Integration_Clean.ipynb`:
+
+1. `tf.io.decode_image(bytes, channels=3, expand_animations=False)` → RGB
+2. `tf.image.resize(image, [224, 224])` (default bilinear, same as training)
+3. `tf.cast(image, tf.float32)` – values stay **0–255**, no division by 255
+4. `tf.expand_dims(image, 0)` → shape `(1, 224, 224, 3)`
+
+No cropping, contrast enhancement or other fundus-specific processing is applied,
+because the notebook applies none. The training data was PNG; JPEG uploads are
+accepted but their compression artefacts were not part of training.
+
+## Verifying the model end to end
+
+Run a real fundus image through the API and check the probabilities:
+
+```bash
+curl -s -X POST http://localhost:8000/predict -F "file=@fundus.png" \
+ | python -c "import sys,json; r=json.load(sys.stdin); p=r['probabilities']; print(r['class_name'], len(p), 'probabilities, sum =', round(sum(p.values()),6))"
+```
+
+Expected: `5 probabilities, sum = 1.0`.
+
+Parity check with the notebook: the notebook's sanity cell classified the first
+row of `val_data.csv` as `No DR` with probabilities
+`No DR 0.97393, Mild 0.02259, Moderate 0.003285, Severe 1.5e-05, Proliferative DR 1.75e-04`.
+Sending that same image to `/predict` should reproduce these to about 3 decimals.
+
+## Integrating Grad-CAM later
+
+`prediction.py` already has the hook. In the Grad-CAM module, write
+
+```python
+def make_gradcam(model, batch, class_id) -> str | None:
+    ...  # return a base64-encoded PNG string (no "data:" prefix)
+```
+
+and register it once, e.g. in `main.py` before the routes:
+
+```python
+from prediction import register_gradcam
+from gradcam import make_gradcam
+register_gradcam(make_gradcam)
+```
+
+`gradcam_image` in the response then carries that string. If the function raises,
+the error is logged and `gradcam_image` is `null`; the prediction is still returned.
+Note that the EfficientNetB0 backbone is a nested model (layer name `efficientnetb0`),
+which matters when choosing the last convolutional layer.

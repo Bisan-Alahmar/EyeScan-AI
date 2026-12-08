@@ -1,0 +1,9 @@
+# Versions the trained model was produced with: the notebook printed
+# TensorFlow 2.21.0 and the .keras file's metadata.json says Keras 3.13.2.
+tensorflow==2.21.0
+keras==3.13.2
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+pillow>=10.0
+# numpy is installed as a dependency of tensorflow; do not pin it separately.
