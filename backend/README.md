@@ -12,6 +12,7 @@ FastAPI service that serves the trained `EyeScan_AI_Experiment3.keras` model
 backend/
   main.py           FastAPI app, /health and /predict
   auth.py           register / login / logout for the frontend
+  gradcam.py        Grad-CAM heatmap
   model_loader.py   loads the model once at start-up, checks its shapes
   prediction.py     image validation, preprocessing, prediction, Grad-CAM hook
   requirements.txt
@@ -107,7 +108,7 @@ curl -X POST http://localhost:8000/predict -F "file=@fundus.png"
 `predicted_class`, `confidence`, `probabilities` (a list of 5 in class order),
 `gradcam_url` and `gradcam_heatmap_url` are what the EyeScan frontend reads.
 `class_name`, `probabilities_by_class` and `gradcam_image` are readable extras.
-When Grad-CAM is integrated, `gradcam_url` becomes `data:image/png;base64,<gradcam_image>`.
+`gradcam_url` is `data:image/png;base64,<gradcam_image>` (see the Grad-CAM section).
 
 ### Account routes (used by the frontend)
 
@@ -186,24 +187,25 @@ row of `val_data.csv` as `No DR` with probabilities
 `No DR 0.97393, Mild 0.02259, Moderate 0.003285, Severe 1.5e-05, Proliferative DR 1.75e-04`.
 Sending that same image to `/predict` should reproduce these to about 3 decimals.
 
-## Integrating Grad-CAM later
+## Grad-CAM (heatmap)
 
-`prediction.py` already has the hook. In the Grad-CAM module, write
+`gradcam.py` builds the heatmap with the method from the team notebook: the last
+convolution layer of the nested EfficientNetB0 (`top_conv`) is weighted by the gradient
+of the predicted class, and only the positive part is kept. It needs no extra libraries
+(no OpenCV). `main.py` switches it on at start-up with `register_gradcam(make_gradcam)`.
 
-```python
-def make_gradcam(model, batch, class_id) -> str | None:
-    ...  # return a base64-encoded PNG string (no "data:" prefix)
-```
+For every `/predict` the response now carries, drawn at the uploaded photo's own
+proportions (longest side 640 px):
 
-and register it once, e.g. in `main.py` before the routes:
+| Field | Content |
+|---|---|
+| `gradcam_url` | data-URL PNG: the photo blended with the colour map |
+| `gradcam_heatmap_url` | data-URL PNG: transparent colour map only (the app layers it over the photo with an opacity slider) |
+| `gradcam_image` | the same overlay as plain base64 (no `data:` prefix) |
 
-```python
-from prediction import register_gradcam
-from gradcam import make_gradcam
-register_gradcam(make_gradcam)
-```
+If Grad-CAM fails for any reason, the error is logged in the server window and the three
+fields are `null`; the prediction itself is still returned. Grad-CAM shows where the
+model paid attention, not verified lesions.
 
-`gradcam_image` in the response then carries that string. If the function raises,
-the error is logged and `gradcam_image` is `null`; the prediction is still returned.
-Note that the EfficientNetB0 backbone is a nested model (layer name `efficientnetb0`),
-which matters when choosing the last convolutional layer.
+To replace the method, register your own function with `register_gradcam`; its contract
+is described at the top of the Grad-CAM section in `prediction.py`.

@@ -111,13 +111,15 @@ def preprocess_image(image_bytes: bytes) -> np.ndarray:
 # --------------------------------------------------------------------------- #
 # Grad-CAM extension point
 # --------------------------------------------------------------------------- #
-# Contract for the future Explainable-AI module:
-#     fn(model, batch, class_id) -> Optional[str]
-#   model     the loaded Keras model (nested EfficientNetB0 layer: "efficientnetb0")
-#   batch     the preprocessed (1, 224, 224, 3) float32 numpy array, values 0-255
-#   class_id  predicted class (0-4)
-#   returns   a base64-encoded PNG string (no "data:" prefix), or None
-GradCamFn = Callable[[tf.keras.Model, np.ndarray, int], Optional[str]]
+# Contract for the Explainable-AI module (see gradcam.py):
+#     fn(model, batch, class_id, image_bytes) -> Optional[{"overlay": str, "heatmap": str}]
+#   model        the loaded Keras model (nested EfficientNetB0 layer: "efficientnetb0")
+#   batch        the preprocessed (1, 224, 224, 3) float32 numpy array, values 0-255
+#   class_id     predicted class (0-4)
+#   image_bytes  the original uploaded file, so the result can match its proportions
+#   returns      base64-encoded PNG strings (no "data:" prefix): "overlay" is the photo
+#                blended with the heatmap, "heatmap" is a transparent heatmap-only layer
+GradCamFn = Callable[[tf.keras.Model, np.ndarray, int, bytes], Optional[Dict[str, str]]]
 _gradcam_fn: Optional[GradCamFn] = None
 
 
@@ -127,17 +129,18 @@ def register_gradcam(fn: Optional[GradCamFn]) -> None:
     _gradcam_fn = fn
 
 
-def generate_gradcam(model: tf.keras.Model, batch: np.ndarray, class_id: int) -> Optional[str]:
-    """Return the Grad-CAM image, or None if no module is registered or it fails.
+def generate_gradcam(model: tf.keras.Model, batch: np.ndarray, class_id: int,
+                     image_bytes: bytes) -> Optional[Dict[str, str]]:
+    """Return the Grad-CAM images, or None if no module is registered or it fails.
 
     A Grad-CAM failure never blocks the prediction itself.
     """
     if _gradcam_fn is None:
         return None
     try:
-        return _gradcam_fn(model, batch, class_id)
+        return _gradcam_fn(model, batch, class_id, image_bytes)
     except Exception:  # noqa: BLE001
-        logger.exception("Grad-CAM generation failed; returning gradcam_image=null")
+        logger.exception("Grad-CAM generation failed; returning no heatmap")
         return None
 
 
@@ -156,10 +159,12 @@ def predict_image(model: tf.keras.Model, image_bytes: bytes) -> Dict[str, object
             f"Model output is not a probability distribution (sum={probs.sum():.4f}).")
 
     class_id = int(np.argmax(probs))
+    gradcam = generate_gradcam(model, batch, class_id, image_bytes) or {}
     return {
         "class_id": class_id,
         "class_name": CLASS_NAMES[class_id],
         "confidence": float(probs[class_id]),
         "probabilities": {name: float(p) for name, p in zip(CLASS_NAMES, probs)},
-        "gradcam_image": generate_gradcam(model, batch, class_id),
+        "gradcam_image": gradcam.get("overlay"),          # base64 PNG or None
+        "gradcam_heatmap": gradcam.get("heatmap"),        # base64 PNG or None
     }

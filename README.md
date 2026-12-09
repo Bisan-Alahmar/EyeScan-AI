@@ -2,7 +2,7 @@
 
 AI-assisted screening for **diabetic retinopathy (DR)** from retinal fundus photographs. The system grades an image into five stages (No DR, Mild, Moderate, Severe, Proliferative DR) and shows the probability of each stage in a simple web app.
 
-> \*\*Hackathon research prototype. Not a clinically validated diagnostic tool.\*\* Results must not be used for medical decisions.
+> \\\*\\\*Hackathon research prototype. Not a clinically validated diagnostic tool.\\\*\\\* Results must not be used for medical decisions.
 
 **Team:** MedTechX · Noura, Nour, Bisan, Saria, Reham, Hala
 
@@ -24,7 +24,7 @@ AI-assisted screening for **diabetic retinopathy (DR)** from retinal fundus phot
 
 ## Results
 
-Final model: `EyeScan\_AI\_Experiment3.keras`, evaluated on a held-out validation set of 701 images.
+Final model: `EyeScan\\\_AI\\\_Experiment3.keras`, evaluated on a held-out validation set of 701 images.
 
 |Metric|Value|
 |-|-|
@@ -71,7 +71,7 @@ pip install -r requirements.txt
 python -m uvicorn main:app --port 8000
 ```
 
-Wait for "Uvicorn running on http://127.0.0.1:8000". Loading the model takes a few seconds. Check http://localhost:8000/health shows `"model\_loaded": true`.
+Wait for "Uvicorn running on http://127.0.0.1:8000". Loading the model takes a few seconds. Check http://localhost:8000/health shows `"model\\\_loaded": true`.
 
 **2. Start the frontend** (second terminal):
 
@@ -82,14 +82,14 @@ python -m http.server 5500
 
 **3. Open http://localhost:5500** (use `localhost`, not `127.0.0.1`, so the login cookie works). Register, sign in, and upload a fundus image.
 
-`frontend/config.js` must have `DEMO\_MODE = false` for the app to talk to the backend. More detail, including the API and error codes, is in [`backend/README.md`](backend/README.md).
+`frontend/config.js` must have `DEMO\\\_MODE = false` for the app to talk to the backend. More detail, including the API and error codes, is in [`backend/README.md`](backend/README.md).
 
 ## Limitations
 
 * **Not for clinical use.** The model has not been clinically validated or tested on external datasets.
 * **Weaker on the rarer stages.** Mild, Severe and Proliferative DR have far fewer training examples and score around 0.54–0.58 F1.
 * **Optimistic estimate.** The same validation set was used to choose the final model and to report its scores, and there is no separate test set, so the numbers are probably a little high.
-* **Grad-CAM (visual explanation) is not integrated yet.** The backend and the app already have a place for it. The heatmap area stays empty until it is added.
+* **Grad-CAM shows model attention, not diagnoses. The heatmap marks where the model looked. It is not a verified lesion detection, and it is coarse (built from a 7 × 7 grid).**
 * **Demo-grade login.** Accounts use salted password hashes, but there is no rate limiting or password reset. Do not upload real patient data.
 
 ## Data

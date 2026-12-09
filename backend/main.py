@@ -23,11 +23,20 @@ from prediction import (
     InvalidImageError,
     PredictionError,
     predict_image,
+    register_gradcam,
     validate_image_bytes,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("eyescan.main")
+
+# Switch on the Grad-CAM heatmap. If gradcam.py is missing or broken the server still
+# starts and /predict simply returns no heatmap.
+try:
+    from gradcam import make_gradcam
+    register_gradcam(make_gradcam)
+except Exception:  # noqa: BLE001
+    logger.exception("Grad-CAM module could not be loaded; heatmaps are disabled.")
 
 DISCLAIMER = (
     "Hackathon research prototype. Not a clinically validated diagnostic tool; "
@@ -91,13 +100,13 @@ class PredictionResponse(BaseModel):
     predicted_class: int
     confidence: float
     probabilities: List[float]            # 5 values in class order 0-4, sum ~ 1
-    gradcam_url: Optional[str] = None     # data:image/png;base64,... once Grad-CAM exists
-    gradcam_heatmap_url: Optional[str] = None
+    gradcam_url: Optional[str] = None     # data:image/png;base64,... photo + heatmap blended
+    gradcam_heatmap_url: Optional[str] = None   # data URL of the transparent heatmap layer
     # Extra readable fields
     class_id: int
     class_name: str
     probabilities_by_class: Dict[str, float]
-    gradcam_image: Optional[str] = None   # raw base64 PNG, null until Grad-CAM is integrated
+    gradcam_image: Optional[str] = None   # raw base64 PNG of the overlay, null if unavailable
     disclaimer: str = DISCLAIMER
 
 
@@ -147,12 +156,13 @@ def predict(file: UploadFile = File(..., description="Retinal fundus image (PNG 
         raise _error(500, "internal_error", "Unexpected error while running the model.") from exc
 
     gradcam = result["gradcam_image"]
+    heatmap = result["gradcam_heatmap"]
     return PredictionResponse(
         predicted_class=result["class_id"],
         confidence=result["confidence"],
         probabilities=list(result["probabilities"].values()),  # dict is in class order
         gradcam_url=f"data:image/png;base64,{gradcam}" if gradcam else None,
-        gradcam_heatmap_url=None,
+        gradcam_heatmap_url=f"data:image/png;base64,{heatmap}" if heatmap else None,
         class_id=result["class_id"],
         class_name=result["class_name"],
         probabilities_by_class=result["probabilities"],
